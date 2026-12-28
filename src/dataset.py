@@ -117,11 +117,11 @@ class ECGDataset(torch.utils.data.Dataset):
                 self.filelist.to_csv(fname)
 
     def get_waveform(self, index):
-        f = self.filelist[self.cfg["filekey"]][index]
-        if "." not in f:
+        f = self.filelist[self.cfg["filekey"]][index]  # grabs file name in nth index of filelist
+        if "." not in f:                               # adds waveform_type file extension if not present 
             f = f"{f}.{self.cfg['waveform_type']}"
-        f = os.path.join(self.cfg["waveforms"], f)
-        x = np.load(f).astype(np.float32)
+        f = os.path.join(self.cfg["waveforms"], f)     # grabs the full path to the waveform file
+        x = np.load(f).astype(np.float32)              # loads the waveform file into a numpy array
 
         if len(x) <= 12:
             x = x.T
