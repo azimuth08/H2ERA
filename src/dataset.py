@@ -34,7 +34,7 @@ class ECGDataset(torch.utils.data.Dataset):
         return_labels=True,
         all_waveforms=False):
 
-        self.cfg = cfg
+        self.cfg = copy.deepcopy(cfg)
         self.split = split
         self.output = output
         self.return_labels = return_labels and not all_waveforms
@@ -65,7 +65,7 @@ class ECGDataset(torch.utils.data.Dataset):
         if self.all_waveforms:
             print("Running on all files", flush=True)
             self.filelist = pd.DataFrame(
-                    {self.cfg["filekey"]: [s.split("/")[-1] for s in glob.glob(os.path.join(self.cfg["waveforms"], "*"))],
+                    {self.cfg["filekey"]: [os.path.basename(s) for s in glob.glob(os.path.join(self.cfg["waveforms"], "*"))],
                      "split": "all"
                     })
         else:
@@ -145,7 +145,7 @@ class ECGDataset(torch.utils.data.Dataset):
         x = x[:expected_length]
 
         if self.cfg["normalize_x"]:
-            x = (x - self.cfg["x_mean"][:x.shape[1]]) / self.cfg["x_std"][:x.shape[1]]
+            x = (x - self.cfg["x_mean"][:x.shape[1]]) / np.maximum(self.cfg["x_std"][:x.shape[1]], 1e-6)
         x[np.isnan(x)] = 0
         x[x == np.inf] = x[x != np.inf].max()
         x[x == -np.inf] = x[x != -np.inf].min()
@@ -189,6 +189,10 @@ class ECGDataset(torch.utils.data.Dataset):
     def get_mean_and_std(self, batch_size=128, samples=8192):
         if ("x_mean" in self.cfg and "x_std" in self.cfg) or not self.cfg["normalize_x"]:
             return
+        
+        if self.split != "train" or self.all_waveforms: 
+            raise ValueError("Normalization statistics must come from training data.")
+        
         cfg = copy.deepcopy(self.cfg)
         self.cfg["return_labels"], self.cfg["normalize_x"] =  False, False
 

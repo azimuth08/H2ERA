@@ -1,32 +1,18 @@
+
 """A trainer for ECG deep learning models."""
 
 import os
 import tqdm
-
-from dataset import ECGDataset
-
 import numpy as np
 import pandas as pd
 import torch
 
+from dataset import ECGDataset
+from sklearn.metrics import roc_auc_score
+
+
 class Trainer:
-    """
-    A training object for ECG deep learning models.
 
-    Arguments:
-        cfg: The config dict, like config.py's cfg.
-        device: A torch.device.
-        model: A model, as defined in model.py.
-        optim: A torch optimizer.
-        scheduler: A torch scheduler.
-        datasets: A dict of torch datasets for each split.
-        dataloaders: A dict of torch dataloaders for each split.
-        output: The output directory.
-
-    Calling Trainer.train() will train a full model; calling Trainer.run_eval_on_split()
-    and Trainer.run_eval_on_all() evaluates the model on a list of files and a directory
-    of files.
-    """
     def __init__(
         self,
         cfg,
@@ -36,7 +22,8 @@ class Trainer:
         scheduler,
         datasets,
         dataloaders,
-        output,):
+        output,
+    ):
         self.cfg = cfg
         self.device = device
         self.model = model
@@ -46,179 +33,500 @@ class Trainer:
         self.dataloaders = dataloaders
         self.output = output
 
+        os.makedirs(self.output, exist_ok=True)
+
     def train(self):
+
         n_epochs = self.cfg["optimizer"]["n_epochs"]
+
         epoch_resume, best_score = self.try_to_load()
 
-        if (self.cfg["optimizer"]["reduce_on_plateau"] and 
-            epoch_resume and
-            self.cfg["optimizer"]["lr"] * self.cfg["optimizer"]["max_reduction"] 
-                > self.optim.param_groups[0]["lr"]):
-            epoch_resume = n_epochs        
+        history = []
 
         for epoch in range(epoch_resume, n_epochs):
-            for split in ["train", "valid"]:             
-                for i in range(torch.cuda.device_count()):
-                    torch.cuda.reset_max_memory_allocated(i)
-                    torch.cuda.reset_max_memory_cached(i)
-                print(f"epoch {epoch} {split}")
-                losses, ys, yhs, score = self.run_epoch(split)
-                print(f"{epoch} {split}, {score:.3f}", flush=True)
 
-            plateaued = False
+            print(f"\nEpoch {epoch + 1}/{n_epochs}")
+
+            # Train using folds 1-8
+            train_losses, _, _, train_score = self.run_epoch(
+                "train"
+            )
+
+            # Validate using fold 9
+            valid_losses, _, _, valid_score = self.run_epoch(
+                "valid"
+            )
+
+            train_loss = np.mean(train_losses)
+            valid_loss = np.mean(valid_losses)
+
+            print(f"Training loss: {train_loss:.4f}")
+            print(f"Training AUROC: {train_score:.4f}")
+
+            print(f"Validation loss: {valid_loss:.4f}")
+            print(f"Validation AUROC: {valid_score:.4f}")
+
+            # Update learning rate
             if self.cfg["optimizer"]["reduce_on_plateau"]:
-                self.scheduler.step(np.mean(losses))
-                print("num bad epochs", self.scheduler.num_bad_epochs, flush=True)
-                print("lr", self.optim.param_groups[0]["lr"], flush=True)
-                if (self.cfg["optimizer"]["lr"] * self.cfg["optimizer"]["max_reduction"]
-                        > self.optim.param_groups[0]["lr"]):
-                    print("plateaued", flush=True)
-                    plateaued = True
+                self.scheduler.step(valid_loss)
             else:
                 self.scheduler.step()
-            best_score = self.save_model(losses, epoch, score, best_score)
-            if plateaued:
-                break
 
-        best_epoch, best_score = self.try_to_load("best.pt")
-        print(f"Best score seen: {best_score:.3f} at epoch {best_epoch}", flush=True)
-        self.run_eval_on_split("valid", report_performance=True)
-        self.run_eval_on_split("all")
-        self.run_eval_on_all()
+            current_lr = self.optim.param_groups[0]["lr"]
 
+            print(f"Learning rate: {current_lr:.8f}")
 
-    def run_epoch(self, split, no_label=False, dataloader=None):
-        if not dataloader:
-            print(f"Loading dataloader for split {split}", flush=True)
+            # Save training history
+            history.append({
+                "epoch": epoch + 1,
+                "train_loss": train_loss,
+                "train_auc": train_score,
+                "valid_loss": valid_loss,
+                "valid_auc": valid_score,
+                "learning_rate": current_lr,
+            })
+
+            history_path = os.path.join(
+                self.output,
+                "training_history.csv"
+            )
+
+            pd.DataFrame(history).to_csv(
+                history_path,
+                index=False
+            )
+
+            # Save the model checkpoint
+            best_score = self.save_model(
+                valid_losses,
+                epoch,
+                valid_score,
+                best_score,
+                save_all=self.cfg["optimizer"].get(
+                    "save_all_checkpoints", False
+                )
+            )
+
+            # Stop if the learning rate becomes too small
+            if self.cfg["optimizer"]["reduce_on_plateau"]:
+
+                minimum_lr = (
+                    self.cfg["optimizer"]["lr"]
+                    * self.cfg["optimizer"]["max_reduction"]
+                )
+
+                if current_lr < minimum_lr:
+
+                    print("Training has plateaued.")
+
+                    break
+
+        # Load the best-performing model
+        best_epoch, best_score = self.try_to_load(
+            "best.pt"
+        )
+
+        print("\nTRAINING COMPLETE")
+
+        print(f"Best epoch: {best_epoch}")
+        print(f"Best validation AUROC: {best_score:.4f}")
+
+        # Evaluate validation data only
+        self.run_eval_on_split(
+            "valid",
+            report_performance=True
+        )
+
+        print("Fold 10 remains reserved for final testing.")
+
+    def run_epoch(
+        self,
+        split,
+        no_label=False,
+        dataloader=None,
+        training=None
+    ):
+
+        if dataloader is None:
             dataloader = self.dataloaders[split]
 
-        if split == "train":
-            self.model.train()
-        else:
-            self.model.eval()
+        if training is None:
+            training = split == "train" and not no_label
 
-        losses, ys, yhs = [], [], []
-        for i, D in enumerate(tqdm.tqdm(dataloader)):
-            if no_label:
-                x = D[0].to(self.device)
-                yh = self.model.module.forward(x)
-                yhs.extend(yh.data.tolist())
-            else:
-                x = D[0].to(self.device)
-                y = D[1].to(self.device)
-                (y, yh, loss) = self.model.module.train_step(x, y)
-                assert not np.isnan(loss.item()), "loss is nan at step {}".format(i)
-                if split=="train":
-                    self.optim.zero_grad()
-                    loss.backward()
-                    self.optim.step()
-                losses.append(loss.item())
-                ys.extend(y.data.tolist())
-                yhs.extend(yh.data.tolist())  
+        self.model.train(training)
 
-        ys, yhs, losses = np.array(ys), np.array(yhs), np.array(losses)
+        # Support CPU, GPU and multi-GPU execution
+        model = (
+            self.model.module
+            if hasattr(self.model, "module")
+            else self.model
+        )
+
+        losses = []
+        ys = []
+        yhs = []
+
+        for D in tqdm.tqdm(dataloader):
+
+            x = D[0].to(self.device)
+
+            with torch.set_grad_enabled(training):
+
+                # Forward propagation
+                logits = self.model(x)
+
+                if not no_label:
+
+                    y = D[1].to(self.device)
+
+                    # Calculate loss
+                    loss = model.loss(logits, y)
+
+                    if not torch.isfinite(loss):
+                        raise ValueError(
+                            "Non-finite loss detected"
+                        )
+
+                    if training:
+
+                        self.optim.zero_grad()
+
+                        # Backpropagation
+                        loss.backward()
+
+                        # Update model weights
+                        self.optim.step()
+
+                    losses.append(loss.item())
+
+                    ys.extend(
+                        y.detach().cpu().numpy()
+                    )
+
+                # Convert logits into prediction scores
+                if model.binary:
+
+                    predictions = torch.sigmoid(
+                        logits
+                    )
+
+                else:
+
+                    predictions = logits
+
+                yhs.extend(
+                    predictions.detach().cpu().numpy()
+                )
+
+        ys = np.array(ys)
+        yhs = np.array(yhs)
+        losses = np.array(losses)
 
         if no_label:
-            score = 0
+
+            score = 0.0
+
+        elif model.binary:
+
+            auc_scores = []
+
+            for i in range(ys.shape[1]):
+
+                # AUROC requires both positive
+                # and negative examples
+                if len(np.unique(ys[:, i])) == 2:
+
+                    auc = roc_auc_score(
+                        ys[:, i],
+                        yhs[:, i]
+                    )
+
+                    auc_scores.append(auc)
+
+            score = (
+                float(np.mean(auc_scores))
+                if auc_scores
+                else float("nan")
+            )
+
         else:
-            score = self.model.module.score(ys, yhs, np.mean(losses))
+
+            score = model.score(
+                ys,
+                yhs,
+                np.mean(losses)
+            )
+
         return losses, ys, yhs, score
 
+    def run_eval_on_split(
+        self,
+        split,
+        report_performance=False
+    ):
 
-    def run_eval_on_split(self, split, report_performance=False):
-        print(f"Running eval on {split}")
-        losses, ys, yhs, _ = self.run_epoch(split)
-        np.save(os.path.join(self.output, f"{split}_names.npy"), self.datasets[split].filenames)
-        pd.DataFrame({"fname": self.datasets[split].filenames,
-                        "y": ys.flatten(),
-                        "yh": yhs.flatten()}).to_csv(os.path.join(self.output, f"{split}_preds.csv"))
+        print(f"\nRunning evaluation on {split}")
+
+        losses, ys, yhs, score = self.run_epoch(
+            split,
+            training=False
+        )
+
+        labels = self.cfg["dataloader"]["label_keys"]
+
+        results = pd.DataFrame({
+            "fname": self.datasets[
+                split
+            ].filenames.to_numpy()
+        })
+
+        for i, label in enumerate(labels):
+
+            results[f"{label}_actual"] = ys[:, i]
+
+            results[f"{label}_predicted"] = yhs[:, i]
+
+        results.to_csv(
+            os.path.join(
+                self.output,
+                f"{split}_preds.csv"
+            ),
+            index=False
+        )
+
         if report_performance:
-            score = self.model.module.score(ys, yhs, losses)
-            print(f"{split} score: {score:.3f}")
 
+            print(f"\n{split.upper()} RESULTS")
+
+            print(f"Loss: {np.mean(losses):.4f}")
+
+            print(f"Macro AUROC: {score:.4f}")
+
+            for i, label in enumerate(labels):
+
+                if len(np.unique(ys[:, i])) == 2:
+
+                    auc = roc_auc_score(
+                        ys[:, i],
+                        yhs[:, i]
+                    )
+
+                    print(f"{label} AUROC: {auc:.4f}")
+
+        return losses, ys, yhs, score
 
     def run_eval_on_all(self):
-        dataset = ECGDataset(self.cfg["dataloader"],
-                             split="all",
-                             all_waveforms=True)
-        dataloader = torch.utils.data.DataLoader(
-                            dataset,
-                            batch_size=self.cfg["optimizer"]["batch_size"],
-                            shuffle=False,
-                            num_workers=self.cfg["dataloader"]["n_dataloader_workers"],
-                            pin_memory=True,
-                            drop_last=False)
-        print("running eval on all", flush=True)
-        _, _, yhs, _ = self.run_epoch("all", no_label=True, dataloader=dataloader)
-        pd.DataFrame({"fname": dataset.filenames, "yh": yhs.flatten()}).to_csv(
-            os.path.join(self.output, "all_waveforms_preds.csv"))
 
-    def try_to_load(self, name="checkpoint.pt", model_path=None):
+        dataset = ECGDataset(
+            self.cfg["dataloader"],
+            split="all",
+            all_waveforms=True
+        )
+
+        dataloader = torch.utils.data.DataLoader(
+            dataset,
+            batch_size=self.cfg["optimizer"]["batch_size"],
+            shuffle=False,
+            num_workers=self.cfg["dataloader"][
+                "n_dataloader_workers"
+            ],
+            pin_memory=self.device.type == "cuda",
+            drop_last=False
+        )
+
+        print("Running inference on all waveforms")
+
+        _, _, yhs, _ = self.run_epoch(
+            "all",
+            no_label=True,
+            dataloader=dataloader,
+            training=False
+        )
+
+        labels = self.cfg["dataloader"]["label_keys"]
+
+        results = pd.DataFrame({
+            "fname": dataset.filenames.to_numpy()
+        })
+
+        for i, label in enumerate(labels):
+
+            results[f"{label}_predicted"] = yhs[:, i]
+
+        results.to_csv(
+            os.path.join(
+                self.output,
+                "all_waveforms_preds.csv"
+            ),
+            index=False
+        )
+
+    def try_to_load(
+        self,
+        name="checkpoint.pt",
+        model_path=None
+    ):
+
+        if model_path is None:
+
+            model_path = os.path.join(
+                self.output,
+                name
+            )
+
         try:
-            if not model_path:
-                model_path = os.path.join(self.output, name)
-            checkpoint = torch.load(model_path)
-            self.model.load_state_dict(checkpoint["state_dict"])
-            self.optim.load_state_dict(checkpoint["opt_dict"])
-            self.scheduler.load_state_dict(checkpoint["scheduler_dict"])
+
+            checkpoint = torch.load(
+                model_path,
+                map_location=self.device
+            )
+
+            self.model.load_state_dict(
+                checkpoint["state_dict"]
+            )
+
+            self.optim.load_state_dict(
+                checkpoint["opt_dict"]
+            )
+
+            self.scheduler.load_state_dict(
+                checkpoint["scheduler_dict"]
+            )
+
             epoch_resume = checkpoint["epoch"] + 1
+
             best_score = checkpoint["best_score"]
-            print(f"Resuming from epoch {epoch_resume}")
+
+            print(
+                f"Loaded checkpoint from epoch "
+                f"{epoch_resume}"
+            )
+
         except FileNotFoundError:
-            print("Starting run from scratch")
+
+            if name == "best.pt":
+                raise
+
+            print("Starting training from scratch")
+
             epoch_resume = 0
-            best_score = 0
+
+            best_score = float("-inf")
+
         return epoch_resume, best_score
 
+    def save_model(
+        self,
+        losses,
+        epoch,
+        score,
+        best_score,
+        save_all=False
+    ):
 
-    def save_model(self, losses, epoch, score, best_score, save_all=False):
-        loss = np.mean(losses)
-        best = False
-        if best_score < score:
-            best_score = score
-            best = True
+        loss = float(np.mean(losses))
 
-        # Save checkpoint
-        save = {
+        is_best = False
+
+        if np.isfinite(score) and score > best_score:
+
+            best_score = float(score)
+
+            is_best = True
+
+        # Save normalization statistics for inference
+        preprocessing = {}
+
+        data_cfg = self.cfg["dataloader"]
+
+        for key in ["x_mean", "x_std"]:
+
+            if key in data_cfg:
+
+                preprocessing[key] = np.asarray(
+                    data_cfg[key]
+                ).tolist()
+
+        checkpoint = {
             "epoch": epoch,
             "state_dict": self.model.state_dict(),
             "best_score": best_score,
             "loss": loss,
             "opt_dict": self.optim.state_dict(),
             "scheduler_dict": self.scheduler.state_dict(),
+            "preprocessing": preprocessing,
+            "label_keys": data_cfg["label_keys"],
         }
 
-        torch.save(save, os.path.join(self.output, "checkpoint.pt"))
-        if best:
-            torch.save(save, os.path.join(self.output, "best.pt"))
+        # Save latest checkpoint
+        torch.save(
+            checkpoint,
+            os.path.join(
+                self.output,
+                "checkpoint.pt"
+            )
+        )
+
+        # Save best-performing checkpoint
+        if is_best:
+
+            torch.save(
+                checkpoint,
+                os.path.join(
+                    self.output,
+                    "best.pt"
+                )
+            )
+
+            print("New best model saved.")
+
         if save_all:
-            torch.save(save, os.path.join(self.output, "checkpoint{}.pt".format(epoch)))
+
+            torch.save(
+                checkpoint,
+                os.path.join(
+                    self.output,
+                    f"checkpoint_{epoch}.pt"
+                )
+            )
+
         return best_score
 
 
 def optimizer_and_scheduler(cfg, model):
-    """
-    A function to build a torch optimizer and scheduler.
-    Arguments:
-        cfg: The config dict, like config.py's cfg["optimizer"].
-        model: The torch model to train.
-    """
+
     if cfg["optimizer"] == "adam":
+
         optim = torch.optim.Adam(
             model.parameters(),
             lr=cfg["lr"],
-            weight_decay=cfg["weight_decay"])
+            weight_decay=cfg["weight_decay"]
+        )
+
     else:
+
         optim = torch.optim.SGD(
             model.parameters(),
-            lr=lr,
-            momentum=.9,
-            weight_decay=cfg["weight_decay"])
+            lr=cfg["lr"],
+            momentum=0.9,
+            weight_decay=cfg["weight_decay"]
+        )
 
     if cfg["reduce_on_plateau"]:
+
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            optim, patience=cfg["patience"])
+            optim,
+            patience=cfg["patience"]
+        )
+
     else:
+
         scheduler = torch.optim.lr_scheduler.StepLR(
-            optim, cfg["n_epochs"] / cfg["lr_plateaus"])
+            optim,
+            step_size=max(
+                1,
+                int(cfg["n_epochs"] / cfg["lr_plateaus"])
+            )
+        )
+
     return optim, scheduler

@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+
+
+
+#ALE GIT NORE
+.venv/
+ptb-xl/
+processed_data/
+output/
+__pycache__/
+*.npy
+*.pt

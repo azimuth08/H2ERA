@@ -11,7 +11,7 @@ def load_raw_data(df, sampling_rate, path):
     data = np.array([record.p_signal for record in data])
     return data
 
-path = '../../ptb-xl/'
+path = 'D:/H2ERA/ptb-xl/ptb-xl-a/'
 sampling_rate=500
 
 # load and convert annotation data
@@ -47,8 +47,8 @@ y_test = Y[Y.strat_fold == test_fold].diagnostic_superclass
 print('Train data shape:', X_train.shape, 'Train labels shape:', y_train.shape)
 print('Test data shape:', X_test.shape, 'Test labels shape:', y_test.shape)
 
-X_train.to_csv('xtrain.csv', index=False)
-X_test.to_csv('xtest.csv', index=False)  
+#X_train.to_csv('xtrain.csv', index=False)
+#X_test.to_csv('xtest.csv', index=False)  
 
-y_train.to_csv('ytrain.csv', index=False)
-y_test.to_csv('ytest.csv', index=False)
+#y_train.to_csv('ytrain.csv', index=False)
+#y_test.to_csv('ytest.csv', index=False)

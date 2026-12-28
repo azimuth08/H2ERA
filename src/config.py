@@ -1,3 +1,7 @@
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
 """Functions and default values for configuration."""
 from collections.abc import Mapping
 
@@ -39,8 +43,7 @@ cfg = {
         "lr_plateaus": 4,
         "save_all_checkpoints": False,
         # Path to save models and logs to
-        "save_path":
-            "./output/",
+        "save_path": str(PROJECT_ROOT / "output"),
     },
 
     "dataloader": {
@@ -68,13 +71,13 @@ cfg = {
         # Either None to use all 12 leads, or a list of lead indicies e.g. `[0]` to use
         # a subset of the leads
         "leads": None,  
-        "n_dataloader_workers": 32,
+        "n_dataloader_workers": 0,
         # If using cross-validation, the cross-validation index
         "crossval_idx": None,
         # A CSV of overreads, for use with `remove_labels`.
         "overread_csv": "/path/to/overreads",
         # The directory containing the waveforms
-        "waveforms": "/path/to/waveforms",
+        "waveforms": str(PROJECT_ROOT / "processed_data" / "waveforms"),
         # The waveform filetype.
         "waveform_type": "npy",
         # The column name containing filenames in `label_file`
@@ -101,25 +104,29 @@ task_cfg = {
             "task": "lvsd",
             "binary_cutoff": 35,
             "binary_positive_class": "below",
-            # The csv containing labels
             "label_file": "/path/to/lvef/labels",
-            # The column in `label_file` with the labels (in this case continuous)
-            # ejection fractions which are binarized according to `binary_cutoff` and
-            # `binary_positive_class` into LVSD labels
             "label_keys": ["lvef"],
         },
     },
+
     "cvm": {
         "dataloader": {
-            # Since the labels here are already binary, no need to overwrite binarization
-            # parameters
             "task": "cvm",
             "label_file": "/path/to/cvm/labels",
             "label_keys": ["5year_cvm30"],
-        }
+        },
+    },
+
+    "ptbxl": {
+        "dataloader": {
+            "task": "ptbxl",
+            "label_file": str(
+                PROJECT_ROOT / "processed_data" / "labels.csv"
+            ),
+            "label_keys": ["NORM", "MI", "STTC", "CD", "HYP"],
+            "binary": True,
+            "binary_cutoff": 0.5,
+            "binary_positive_class": "above",
+        },
     },
 }
-
-
-
-
