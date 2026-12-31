@@ -121,7 +121,7 @@ class ECGDataset(torch.utils.data.Dataset):
         if "." not in f:                               # adds waveform_type file extension if not present 
             f = f"{f}.{self.cfg['waveform_type']}"
         f = os.path.join(self.cfg["waveforms"], f)     # grabs the full path to the waveform file
-        x = np.load(f).astype(np.float32)              # loads the waveform file into a numpy array
+        x = np.load(f).astype(np.float16)              # loads the waveform file into a numpy array
 
         if len(x) <= 12:
             x = x.T
