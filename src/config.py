@@ -1,5 +1,11 @@
+from pathlib import Path
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
 """Functions and default values for configuration."""
 from collections.abc import Mapping
+
+
 
 def update_config_dict(d, u):
     """Updates a nested dict d based on a second nested dict u."""
@@ -28,7 +34,7 @@ cfg = {
         "batch_size": 64,
         "lr": 1e-3,
         "weight_decay": 1e-4,
-        "n_epochs": 1000,
+        "n_epochs": 20,
         # Whether to use ReduceLROnPlateau
         "reduce_on_plateau": True,
         # Patience for ReduceLROnPlateau
@@ -68,13 +74,13 @@ cfg = {
         # Either None to use all 12 leads, or a list of lead indicies e.g. `[0]` to use
         # a subset of the leads
         "leads": None,  
-        "n_dataloader_workers": 32,
+        "n_dataloader_workers": 0,
         # If using cross-validation, the cross-validation index
         "crossval_idx": None,
         # A CSV of overreads, for use with `remove_labels`.
-        "overread_csv": "/path/to/overreads",
+        "overread_csv": "./../ekg-model/processed_data/overreads.csv",   #FIXME add overreads.csv
         # The directory containing the waveforms
-        "waveforms": "/path/to/waveforms",
+        "waveforms": str(PROJECT_ROOT / "processed_data" / "waveforms"),
         # The waveform filetype.
         "waveform_type": "npy",
         # The column name containing filenames in `label_file`
@@ -118,6 +124,18 @@ task_cfg = {
             "label_keys": ["5year_cvm30"],
         }
     },
+    "ptbxl": {
+        "dataloader": {
+            "task": "ptbxl",
+            "label_file": str(
+                PROJECT_ROOT / "processed_data" / "labels.csv"
+            ),
+            "label_keys": ["NORM", "MI", "STTC", "CD", "HYP"],
+            "binary": True,
+            "binary_cutoff": 0.5,
+            "binary_positive_class": "above",
+        }
+    }
 }
 
 

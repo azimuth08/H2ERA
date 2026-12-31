@@ -16,7 +16,7 @@ from model import ECGModel
 
 def ecg(
         mode="train",
-        task="cvm",
+        task="ptbxl",
         eval_model_path=".",
         eval_model_name="best.pt",
         use_label_file_for_eval=False,
